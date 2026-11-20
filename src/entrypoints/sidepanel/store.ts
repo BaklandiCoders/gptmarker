@@ -1,14 +1,24 @@
 import { create } from 'zustand';
 import { Marker } from '../../types/marker';
-import { getMarkers, subscribeToMarkers, deleteMarker, updateMarker } from '../../lib/storage';
+import { MarkerTopic } from '../../types/topic';
+import { getMarkers, subscribeToMarkers, deleteMarker, updateMarker, updateTopicColor, updateSubtopicColor, getTopics, subscribeToTopics, createTopic as persistTopic, createSubtopic as persistSubtopic, renameTopic as persistRenameTopic, deleteTopic as persistDeleteTopic, renameSubtopic as persistRenameSubtopic, deleteSubtopic as persistDeleteSubtopic } from '../../lib/storage';
 import { browser } from 'wxt/browser';
 
 interface SidePanelState {
   markers: Marker[];
+  topics: MarkerTopic[];
   activeChatUrl: string | null;
   init: () => () => void;
   removeMarker: (id: string) => Promise<void>;
-  editMarker: (id: string, heading: string) => Promise<void>;
+  editMarker: (id: string, updates: Partial<Pick<Marker, 'heading' | 'topic' | 'topicId' | 'subtopic' | 'subtopicId' | 'note' | 'color' | 'topicColor'>>) => Promise<void>;
+  setTopicColor: (topicId: string, color: string) => Promise<void>;
+  setSubtopicColor: (topicId: string, subtopicId: string, color: string) => Promise<void>;
+  createTopic: (name: string, chatUrl?: string | null) => Promise<MarkerTopic | null>;
+  createSubtopic: (topicId: string, name: string) => Promise<{ topic: MarkerTopic; subtopic: MarkerTopic['subtopics'][number] } | null>;
+  renameTopic: (topicId: string, name: string) => Promise<boolean>;
+  deleteTopic: (topicId: string) => Promise<void>;
+  renameSubtopic: (topicId: string, subtopicId: string, name: string) => Promise<boolean>;
+  deleteSubtopic: (topicId: string, subtopicId: string) => Promise<void>;
 }
 
 export const useStore = create<SidePanelState>((set, get) => {
@@ -25,6 +35,8 @@ export const useStore = create<SidePanelState>((set, get) => {
     set({ markers });
   };
 
+  const updateTopics = async () => set({ topics: await getTopics(get().activeChatUrl || undefined) });
+
   const updateActiveTab = async () => {
     try {
       const tabs = await browser.tabs.query({ active: true, currentWindow: true });
@@ -37,11 +49,12 @@ export const useStore = create<SidePanelState>((set, get) => {
     } catch (e) {
       set({ activeChatUrl: null });
     }
-    await updateMarkers();
+    await Promise.all([updateMarkers(), updateTopics()]);
   };
 
   return {
     markers: [],
+    topics: [],
     activeChatUrl: null,
 
     init: () => {
@@ -54,12 +67,14 @@ export const useStore = create<SidePanelState>((set, get) => {
       browser.tabs.onActivated.addListener(onActivated);
       browser.tabs.onUpdated.addListener(onUpdated);
 
-      const unwatch = subscribeToMarkers(() => updateMarkers());
+      const unwatch = subscribeToMarkers(() => { void updateMarkers(); void updateTopics(); });
+      const unwatchTopics = subscribeToTopics(() => updateTopics());
 
       return () => {
         browser.tabs.onActivated.removeListener(onActivated);
         browser.tabs.onUpdated.removeListener(onUpdated);
         unwatch();
+        unwatchTopics();
       };
     },
 
@@ -67,8 +82,52 @@ export const useStore = create<SidePanelState>((set, get) => {
       await deleteMarker(id);
     },
 
-    editMarker: async (id: string, heading: string) => {
-      await updateMarker(id, { heading });
-    }
+    editMarker: async (id: string, updates) => {
+      await updateMarker(id, updates);
+    },
+
+    setTopicColor: async (topic, color) => {
+      await updateTopicColor(topic, color);
+    },
+
+    setSubtopicColor: async (topicId, subtopicId, color) => {
+      await updateSubtopicColor(topicId, subtopicId, color);
+      await updateTopics();
+      await updateMarkers();
+    },
+
+    createTopic: async (name, chatUrl) => {
+      const topic = await persistTopic(name, chatUrl);
+      await updateTopics();
+      return topic;
+    },
+
+    createSubtopic: async (topicId, name) => {
+      const result = await persistSubtopic(topicId, name);
+      await updateTopics();
+      return result;
+    },
+
+    renameTopic: async (topicId, name) => {
+      const renamed = await persistRenameTopic(topicId, name);
+      await Promise.all([updateTopics(), updateMarkers()]);
+      return renamed;
+    },
+
+    deleteTopic: async topicId => {
+      await persistDeleteTopic(topicId);
+      await Promise.all([updateTopics(), updateMarkers()]);
+    },
+
+    renameSubtopic: async (topicId, subtopicId, name) => {
+      const renamed = await persistRenameSubtopic(topicId, subtopicId, name);
+      await Promise.all([updateTopics(), updateMarkers()]);
+      return renamed;
+    },
+
+    deleteSubtopic: async (topicId, subtopicId) => {
+      await persistDeleteSubtopic(topicId, subtopicId);
+      await Promise.all([updateTopics(), updateMarkers()]);
+    },
   };
 });
